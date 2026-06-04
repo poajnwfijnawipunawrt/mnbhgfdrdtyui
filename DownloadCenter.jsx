@@ -68,7 +68,7 @@ function AcousticTransferCard({ filled, regularWorkorders, uniqueCount }) {
             onOpen={() => setViewerOpen(true)}
           />
           <div className="text-xs text-gray-400 space-y-0.5 pt-1 border-t border-gray-50">
-            <p><span className="text-gray-600 font-medium">FPDS_SEND</span> → Top {uniqueCount} workorders, each sent twice per list in different segments</p>
+            <p><span className="text-gray-600 font-medium">FPDS_SEND</span> → Top {uniqueCount} workorders, each sent once per list (no repeats on the same list)</p>
             <p><span className="text-gray-600 font-medium">Recent_Active</span> → Filled only after FPDS slots are satisfied</p>
           </div>
         </div>
