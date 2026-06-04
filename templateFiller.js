@@ -7,20 +7,20 @@ import VERVE_TEMPLATE_CSV from './verveTemplate.js';
 /**
  * Find the best workorder to place in a given segment slot.
  *
- * Strategy — rank-first, capped at 2 placements per workorder per list:
+ * Strategy — rank-first, capped at `maxUses` placements per workorder per list:
  *
  *   Phase 1: scan workorders in score order; pick the FIRST one that
  *            (a) hasn't been placed in this segment on this list, AND
- *            (b) has fewer than 2 placements on this list so far.
+ *            (b) has fewer than `maxUses` placements on this list so far.
  *
- *   Phase 2: if every workorder is already at 2 placements (sheet has more
- *            slots than 2× the workorder pool), allow a third/fourth placement
- *            — still skipping any (workorder, segment) pair already used.
+ *   Phase 2: if every workorder is already at the cap (sheet has more slots
+ *            than the eligible pool), pick the highest-ranked workorder that
+ *            still respects the cap — skipping any (workorder, segment) pair
+ *            already used.  With maxUses=1 this leaves a slot empty rather than
+ *            repeating a workorder on the same list.
  *
- * This ensures the top-ranked workorders each get 2 sends per list before
- * the algorithm moves on to lower-ranked ones, so the same small set of
- * winners appears on every list rather than consuming one new workorder
- * per slot.
+ * The Acoustic filler calls this with maxUses=1 so a workorder appears at most
+ * ONCE per list — no repeated creatives on the same list in a single day.
  *
  * @param {string[]} workorders   Ranked workorder codes (highest score first)
  * @param {string}   segmentName  The segment name of the target slot (e.g. "SEND 1")
@@ -60,8 +60,7 @@ function markUsed(usedSegPerWO, wo, segmentName) {
  *   - FPDS_SEND columns     → priority slots, get top of the ranked pool first
  *   - Recent_Active columns → waterfall, filled only after FPDS is satisfied
  *   - Any other label       → treated as priority (defensive default)
- *   - Same workorder CAN appear multiple times per list, but ONLY in different segments
- *   - The algorithm tries to give each top workorder 2 placements per list before moving on
+ *   - Each workorder appears AT MOST ONCE per list (no repeated creatives on a list)
  *   - Continues down the score ranking (TOP_TIER → SECOND_TIER) until all slots are filled
  *
  * @param {string[]} regularWorkorders  Deployable workorder codes, all tiers, ranked by score
@@ -181,21 +180,20 @@ export function fillAcousticTemplate(regularWorkorders, { dayMode = 0, tomorrowP
     // Per-workorder segment tracking for this list (reset each list)
     const usedSegPerWO = new Map();
 
-    // ── Regular slots → staggered two-pass fill ──
+    // ── Regular slots → staggered fill, one placement per workorder per list ──
     //
-    // Goal: WO1's two sends per list should be in the EARLY half of the day on
-    // some lists and the LATE half on others, so the same workorder doesn't
-    // cluster at one time across all lists.
+    // Goal: fill every list with DISTINCT workorders (no repeated creative on a
+    // list) while spreading which workorders land early vs. late across lists so
+    // the same winners don't all cluster at one time of day.
     //
     // How it works:
     //   - Split regularCols into earlyHalf and lateHalf by absolute column order.
     //   - Rotate the START of each half by listIdx * step (step = half-length)
     //     so alternate lists begin in a different part of the day.
-    //   - Pass 1 (maxUses=1): fill earlyHalf slots → each WO gets its FIRST send
-    //     in the early half.
-    //   - Pass 2 (maxUses=2): fill lateHalf slots → each WO gets its SECOND send
-    //     in the late half, far from the first.
-    //   - Any slots the other pass left empty are filled last.
+    //   - All passes run with maxUses=1, so once a workorder is placed on a list
+    //     it is never picked again for that list — the fill simply continues
+    //     down the score ranking to the next unused workorder.
+    //   - Any slots an earlier pass left empty are filled last.
     //
     // Stagger operates on priorityCols only — Recent_Active waterfall is a
     // separate sweep at the end. This guarantees no Recent_Active slot fills
@@ -211,18 +209,18 @@ export function fillAcousticTemplate(regularWorkorders, { dayMode = 0, tomorrowP
     const staggeredEarly = [...earlyHalf.slice(rotE), ...earlyHalf.slice(0, rotE)];
     const staggeredLate  = [...lateHalf.slice(rotL),  ...lateHalf.slice(0, rotL)];
 
-    // Pass 1 — first sends only (maxUses=1 keeps each WO to one placement here)
+    // Pass 1 — early half (maxUses=1: one placement per WO per list)
     for (const col of staggeredEarly) {
       const seg = (queryRow[col] || '').trim();
       const wo = pickWO(regularWorkorders, seg, usedSegPerWO, col, todayTracker, 1);
       if (wo) { creativeRow[col] = wo; markUsed(usedSegPerWO, wo, seg); acTrack(wo, col, todayTracker); }
     }
 
-    // Pass 2 — second sends in the late half (maxUses=2 allows second placement)
+    // Pass 2 — late half, continuing down the ranking to still-unused WOs
     for (const col of staggeredLate) {
       if (creativeRow[col]) continue;
       const seg = (queryRow[col] || '').trim();
-      const wo = pickWO(regularWorkorders, seg, usedSegPerWO, col, todayTracker, 2);
+      const wo = pickWO(regularWorkorders, seg, usedSegPerWO, col, todayTracker, 1);
       if (wo) { creativeRow[col] = wo; markUsed(usedSegPerWO, wo, seg); acTrack(wo, col, todayTracker); }
     }
 
@@ -230,7 +228,7 @@ export function fillAcousticTemplate(regularWorkorders, { dayMode = 0, tomorrowP
     for (const col of regularCols) {
       if (creativeRow[col]) continue;
       const seg = (queryRow[col] || '').trim();
-      const wo = pickWO(regularWorkorders, seg, usedSegPerWO, col, todayTracker, 2);
+      const wo = pickWO(regularWorkorders, seg, usedSegPerWO, col, todayTracker, 1);
       if (wo) { creativeRow[col] = wo; markUsed(usedSegPerWO, wo, seg); acTrack(wo, col, todayTracker); }
     }
 
@@ -328,13 +326,13 @@ export function fillAcousticTemplate(regularWorkorders, { dayMode = 0, tomorrowP
         for (const col of tmrStaggeredLate) {
           if (tmrCreativeRow[col]) continue;
           const seg = (tmrQueryRow[col] || '').trim();
-          const wo = findBestWOTmr(tmrWOs, seg, col, 2);
+          const wo = findBestWOTmr(tmrWOs, seg, col, 1);
           if (wo) { tmrCreativeRow[col] = wo; markUsed(tmrUsedSegPerWO, wo, seg); acTrack(wo, col, tmrTracker); }
         }
         for (const col of tmrRegularCols) {
           if (tmrCreativeRow[col]) continue;
           const seg = (tmrQueryRow[col] || '').trim();
-          const wo = pickWO(tmrWOs, seg, tmrUsedSegPerWO, col, tmrTracker, 2);
+          const wo = pickWO(tmrWOs, seg, tmrUsedSegPerWO, col, tmrTracker, 1);
           if (wo) { tmrCreativeRow[col] = wo; markUsed(tmrUsedSegPerWO, wo, seg); acTrack(wo, col, tmrTracker); }
         }
 
