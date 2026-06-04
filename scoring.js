@@ -256,6 +256,12 @@ export function calculateScore(workorderData, downDays = {}, totalRaise = 0) {
 // Prevents a single-donation fluke from occupying a premium slot.
 const ACOUSTIC_MIN_DONATIONS = 3;
 
+// Minimum 30-day donations for a history-only importer to be floored into the
+// daily schedule (SECOND_TIER / Iterable).  Set above the bare-meaningfulness
+// floor (3) so we only widen variety with importers that have a real donation
+// base — never 1–2 donation noise.  See the 30-day importer floor in Pass 2.
+const IMPORT_FLOOR_MIN_DONATIONS = 5;
+
 // D3 — getTier now accepts dynamic thresholds derived from the session's score
 // distribution (quartiles). Defaults preserve backward compatibility.
 export function getTier(score, day3Donations = 0, topThreshold = 65, secondThreshold = 35) {
@@ -648,6 +654,24 @@ export function analyzeWorkorders(mergedData, downDays = {}, deployHistory = new
         && (wo.daysPresent ?? 3) > 1) {
       finalTier = 'TOP_TIER';
     }
+
+    // ── 30-day importer variety floor ───────────────────────────────────────
+    // We were averaging ~121 unique deployable workorders/day; target ≈150 for
+    // more creative variety across all three ESPs.  Grow that count by dipping
+    // deeper into the 30-day top-performers import: any history-only importer
+    // that is net-POSITIVE over 30 days (with a real donation base) is floored
+    // to SECOND_TIER so it reaches Iterable instead of being cut.
+    //
+    // Hard rule — we only ever floor WINNERS.  Money-losing importers
+    // (netRaise ≤ 0) are never floored; the count is never padded with
+    // negative workorders.
+    if (wo.fromHistory30 && finalTier === 'CUT') {
+      const h30Floor = history30Map.get(wo.workorder);
+      if (h30Floor && h30Floor.netRaise > 0 && h30Floor.donations >= IMPORT_FLOOR_MIN_DONATIONS) {
+        finalTier = 'SECOND_TIER';
+      }
+    }
+
     const finalEsp  = getESP(finalTier);
     const cutReason = finalTier === 'CUT'
       ? getCutReason(wo, finalScore, p.efficiency, p.trend, downDays, p.isCollapsing) : '';
